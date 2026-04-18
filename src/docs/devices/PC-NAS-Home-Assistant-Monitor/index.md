@@ -15,6 +15,94 @@ No dedicated hardware is required beyond any generic ESP32 development board. Fl
 onto the board, add the required secrets, and the NAS will appear as a device in Home Assistant
 with online/offline status and a Wake-on-LAN button.
 
+## Using Google Compute Engine as a Network Drive for Home Assistant
+
+A Google Compute Engine (GCE) VM can serve as a network drive for Home Assistant, offloading
+backups, media, and other storage from your local device. Home Assistant supports SMB (Samba) and
+NFS network shares natively via **Settings → System → Storage → Add Network Storage**.
+
+### 1. Create / prepare the GCE VM
+
+Create a VM (e.g. `e2-micro` is free-tier eligible) running Ubuntu 22.04. Note its **External IP**
+from the GCP console.
+
+### 2. Install and configure Samba on the VM
+
+SSH into the VM and run:
+
+```bash
+sudo apt update && sudo apt install -y samba
+sudo mkdir -p /srv/homeassistant
+sudo chown nobody:nogroup /srv/homeassistant
+sudo chmod 0775 /srv/homeassistant
+```
+
+Append the following to `/etc/samba/smb.conf`:
+
+```ini
+[homeassistant]
+   path = /srv/homeassistant
+   browseable = yes
+   read only = no
+   guest ok = yes
+   create mask = 0664
+   directory mask = 0775
+```
+
+Restart Samba:
+
+```bash
+sudo systemctl restart smbd nmbd
+```
+
+If you want password-protected access (recommended), create a Samba user instead of using
+`guest ok = yes`:
+
+```bash
+sudo adduser hauser --no-create-home --disabled-password --shell /usr/sbin/nologin
+sudo smbpasswd -a hauser     # set a password
+```
+
+Then replace `guest ok = yes` in `smb.conf` with `valid users = hauser`.
+
+### 3. Open the firewall in GCP
+
+In the GCP Console go to **VPC network → Firewall** and create an ingress rule:
+
+| Field | Value |
+| ----- | ----- |
+| Targets | All instances in the network (or your specific VM tag) |
+| Source IP ranges | Your Home Assistant external IP (or `0.0.0.0/0` if dynamic) |
+| Protocols / ports | TCP 445 |
+
+> Restrict the source IP as tightly as possible. Exposing SMB port 445 broadly is a security risk.
+
+For a more secure setup, use a **WireGuard or OpenVPN tunnel** between Home Assistant and GCE, then
+use the private/tunnel IP address instead of the external IP. This avoids exposing SMB to the
+internet entirely.
+
+### 4. Mount the share in Home Assistant
+
+1. Go to **Settings → System → Storage**.
+2. Click **Add network storage**.
+3. Fill in the form:
+   - **Name**: `GCE NAS` (or any label)
+   - **Usage**: `Backup`, `Media`, or `Share` depending on your need
+   - **Server**: your GCE VM external IP (e.g. `34.x.x.x`)
+   - **Protocol**: `SMB`
+   - **Share name**: `homeassistant`
+   - **Username / Password**: leave blank for guest, or enter `hauser` credentials
+4. Click **Connect**.
+
+Home Assistant will mount the share and show the available space. You can then point backups and
+media to this location under **Settings → System → Backups** and the **Media** panel.
+
+### 5. Monitor GCE with the ESP32 config below
+
+Use the ESPHome configuration on this page to monitor whether the GCE VM is reachable. Set
+`nas_ip` in `secrets.yaml` to the GCE external IP. The `NAS Online` binary sensor in Home
+Assistant will alert you if the VM goes down.
+
 ## Required Secrets
 
 Add the following entries to your `secrets.yaml`:
